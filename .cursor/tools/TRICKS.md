@@ -40,6 +40,19 @@ finish inside the 15+5 cap, release (`out_of_time` / `other`) or let the
 lease lapse — do not sit on a dead unit. `export PNP_MODEL=…` on every
 `next`.
 
+## after a push, release submitted (Justin, 2026-11-29)
+
+**Rule.** After a push opens the proof PR, release the lease with
+`reason=submitted` and **never keep beating it**:
+
+```
+POST https://pequalnp.com/desk/release?lease=<lease id>&reason=submitted
+```
+
+`tools/pnp.sh submit` already does this. `.cursor/tools/new_steps.sh --push`
+does not — release by hand as soon as the PR exists. A live beat loop on
+an open PR occupies a desk slot and does not help the checker.
+
 `--proof-of` is for a unit you already have a checked proof of. `--unit`
 takes that exact id when the desk will lease it. First take has no
 `--another`; further takes use `--another`.
