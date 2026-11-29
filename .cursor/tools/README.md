@@ -48,10 +48,15 @@ python3 .cursor/tools/gen_oneaside.py --help
 
 Emit a Table 2 / mono6 prove file (kissat witness + search certificate) using
 `.cursor/templates/Mono6Engine.lean`. For `Table 2:` rows, not `False:` orbits.
+Witness SAT auto-escalates 10,11,12,13 AND/OR gates (`--gates 0`) with a<b
+symmetry; `--gates N` pins the size. Search budget is `n_gates-2` (omega).
+8-minterm tables SAT at 10 gates in seconds; 11-minterm tables often exceed
+a 45–90s kissat cap (rivals' 14-gate files use forbidden `inductive`).
 
 ```
 python3 .cursor/tools/gen_mono6.py --help
 python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --out lean/PEqualNP/Outside/L_meta_XXXX.lean
+python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --gates 0 --sat-timeout 90
 ```
 
 ## gen_excl.py

@@ -848,13 +848,15 @@ def tableLo : ℕ := 0
 def target (x : Fin 6 → Bool) : Bool :=
   Nat.testBit (tableHi * 2 ^ 32 + tableLo) (∑ i : Fin 6, if x i then 2 ^ (i : ℕ) else 0)
 
+def searchN : ℕ := 8
+
 theorem bound_from_search (inputs : List W) (width : inputs.length = 6)
-    (nd : inputs.Nodup) (reject : search 8 inputs = false)
+    (nd : inputs.Nodup) (reject : search searchN inputs = false)
     (sample : ∀ k : Fin 256,
       target (fun i => (inputs.getD i.val 0)[k.val]) = (~~~goal)[k.val])
     (gs : List Gate) (o : ℕ) (hg : ∀ g ∈ gs, legal g)
     (he : ∀ x : Fin 6 → Bool, Circuit.eval ⟨gs,o⟩ (List.ofFn x) = target x) :
-    8 < binaryCost gs := by
+    searchN < binaryCost gs := by
   by_contra! low
   have init : ∀ u ∈ inputs, holds inputs.toFinset u := by
     intro u hu
@@ -878,5 +880,5 @@ theorem bound_from_search (inputs : List W) (width : inputs.length = 6)
     induction h with
     | refl => exact hr
     | step _ ih => exact Or.inl ih
-  exact Bool.noConfusion (reject.symm.trans (search_complete ht 8 inputs nd (lift low run)))
+  exact Bool.noConfusion (reject.symm.trans (search_complete ht searchN inputs nd (lift low run)))
 

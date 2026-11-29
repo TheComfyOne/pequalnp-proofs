@@ -226,30 +226,45 @@ Also skip: NestedCover / ReadsBack research, TM2, Gaussian/Poisson, Walsh/CRT
 reconstruction libs, PHP **lower** bounds (`no refutation has at most …`),
 and conjectures.
 
-## Table 2 / mono6 generator (working, 2026-11-28)
+## Table 2 / mono6 generator (13-gate escalate, 2026-11-29)
 
 `.cursor/tools/gen_mono6.py` plus engine `.cursor/templates/Mono6Engine.lean`.
 
-Emits a grayboywilliams-style prove file (merged L-meta-40217 / 40417):
-packed BitVec 256 rows, kissat 10-gate AND/OR witness, Python dump of
-`bkA`/`bkB`, `search_false_C2` (`dp=0 J=5 d=2 g=8 nb=256`). Needs
-`kissat` on PATH. Import only `PEqualNP.Defs`. No sorry / axiom /
-native_decide / inductive / quotes.
+Grayboywilliams C2 shape (merged L-meta-40217 / 40417), not the rival
+14-gate inductive extraction (TSGut 66221 L-meta-49395, isavita 56924
+L-meta-49383: `inductive` Sol/Live/Shape/Steps, precheck-forbidden).
+
+Witness: kissat AND/OR, `a<b` symmetry, unused-wire block then retry
+without it. `--gates 0` (default) tries 10,11,12,13 in order;
+`--gates N` pins. `--sat-timeout` is seconds per size×encoding.
+`searchN = max(8, n_gates-2)` so omega closes (`searchN < binaryCost <
+size`, `witness.size = n_gates`). n=8 dump stays `d=2 J=5`. n=9 dump
+walks to the collapsed layer (`d=5 J=3`, ~870 states) so Lean FalseAt
+stays small; n≥10 C2 dumps explode (do not emit those certificates).
 
 ```
 python3 .cursor/tools/gen_mono6.py \
     --id L-meta-XXXX --hi HI --lo LO \
     --out lean/PEqualNP/Outside/L_meta_XXXX.lean
+# auto 10..13: --gates 0 --sat-timeout 90
 # or: --from-lean /path/to/merged.lean
 cd lean && lake build PEqualNP.Outside.L_meta_XXXX
 node tools/check-lean.mjs lean/PEqualNP/Outside/L_meta_XXXX.lean STMT check
 ```
 
-Local e2e, no lease: L-meta-40217 ACCEPTED (gen 10s, lake 101s, checker
-121s, 233990 B); L-meta-40417 ACCEPTED (gen 22s, lake 102s, checker
-115s, 237209 B). `--sat-timeout` default 90s. Difficulty 4/10 once the
-generator exists (SAT + ~100s Lean). Cut the proof branch from
-`upstream/main`; do not put `.cursor/` on the PR.
+Local e2e, no lease (2026-11-29):
+- L-meta-40217 ACCEPTED: SAT 1.9s (10-gate), gen 2.1s, lake 75s,
+  check-lean 111s, 234089 B.
+- L-meta-40417 ACCEPTED: SAT 29.4s (10-gate), gen 30s, lake 88s,
+  check-lean 89s, 237308 B.
+- L-meta-49219 / 48829 (11 minterms): kissat 10..13 each 45s rc=0
+  (unknown); 13-gate without used-wires 90s still unknown. Do not
+  lease those until SAT returns a ≤13-gate witness.
+
+Needs `kissat` (or `cadical`) on PATH. Import only `PEqualNP.Defs`.
+No sorry / axiom / native_decide / inductive / quotes. Difficulty
+6/10 (escalate + searchN). Cut the proof branch from `upstream/main`;
+do not put `.cursor/` on the PR.
 
 ## certify-exclusion generator (working, 2026-11-29)
 

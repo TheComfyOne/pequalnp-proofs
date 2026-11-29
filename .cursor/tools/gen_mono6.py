@@ -2,13 +2,16 @@
 """Generator for Table 2 / mono6-screened-orbits prove units.
 
 Emits a non-inductive Lean file in the shape of merged L-meta-40217 (PR 48392)
-and L-meta-40417 (PR 48185): a 10-gate AND/OR witness plus a kernel-checked
-search certificate that no 8-binary-gate AND/OR/ANDNOT circuit hits the packed
-goal. See .cursor/tools/TRICKS.md.
+and L-meta-40417 (PR 48185): a monotone AND/OR witness of 10..13 gates plus a
+kernel-checked search certificate that no (n_gates-2)-binary-gate AND/OR/ANDNOT
+circuit hits the packed goal. SAT auto-escalates 10,11,12,13 with a<b symmetry
+and unused-wire blocking. Search dump follows the C2 shape; for n>8 it walks
+the Python frontier to a collapsed layer so Lean decide stays small.
 
     python3 .cursor/tools/gen_mono6.py \\
         --id L-meta-40217 --hi 4276808426 --lo 4272482952 \\
         --out lean/PEqualNP/Outside/L_meta_40217.lean
+    python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --gates 0
 
 No double quotes in the emitted Lean. No sorry / axiom / native_decide /
 inductive / macro / notation.
@@ -35,7 +38,6 @@ MASK256 = (1 << 256) - 1
 MOD_HASH = 1000003
 NB = 256
 GBUCKET = 8
-N_SEARCH = 8
 DECIDE_HDR = (
     "set_option maxRecDepth 1000000 in\n"
     "set_option maxHeartbeats 0 in\n"
@@ -291,11 +293,8 @@ def eval_mono(gates: list[tuple[str, int, int]], output: int, x: int) -> int:
     return wires[output] if output < len(wires) else 0
 
 
-def sat_witness(table: int, n_gates: int = 10, timeout: int = 60):
-    """AND/OR fan-in-two circuit of n_gates computing the 6-input table."""
-    kissat = shutil.which("kissat")
-    if not kissat:
-        return None
+def encode_mono_sat(table: int, n_gates: int, *, sym: bool = True, used: bool = True) -> Cnf:
+    """Tseitin AND/OR circuit. a<b (commutative) plus every intermediate wire used."""
     c = Cnf()
     for x in range(64):
         for i in range(6):
@@ -307,6 +306,11 @@ def sat_witness(table: int, n_gates: int = 10, timeout: int = 60):
         c.exactly_one([c.var("a", g, i) for i in srcs])
         c.exactly_one([c.var("b", g, i) for i in srcs])
         is_and = c.var("and", g)
+        if sym:
+            for i in srcs:
+                for j in srcs:
+                    if i >= j:
+                        c.add(-c.var("a", g, i), -c.var("b", g, j))
         for x in range(64):
             va = c.var("va", g, x)
             vb = c.var("vb", g, x)
@@ -331,72 +335,182 @@ def sat_witness(table: int, n_gates: int = 10, timeout: int = 60):
             c.iff_and(t2, [-is_and, vor])
             c.iff_or(c.var("v", w, x), [t1, t2])
     outw = 5 + n_gates
+    if used:
+        for w in range(6, outw):
+            uses = []
+            for g in range(w - 6 + 1, n_gates):
+                uses.append(c.var("a", g, w))
+                uses.append(c.var("b", g, w))
+            if uses:
+                c.add(*uses)
     for x in range(64):
         c.add(c.var("v", outw, x) if (table >> x) & 1 else -c.var("v", outw, x))
-    with tempfile.NamedTemporaryFile("w", suffix=".cnf", delete=False) as fh:
-        fh.write(f"p cnf {c.n} {len(c.clauses)}\n")
-        for cl in c.clauses:
-            fh.write(" ".join(str(x) for x in cl) + " 0\n")
-        path = fh.name
-    try:
-        r = subprocess.run(
-            [kissat, "--sat", "-q", path],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        os.unlink(path)
-        print("kissat timeout", file=sys.stderr)
-        return None
-    os.unlink(path)
-    sat = r.returncode == 10 or "s SATISFIABLE" in r.stdout
-    if not sat:
-        print(f"kissat rc={r.returncode} unsat/error", file=sys.stderr)
-        return None
+    return c
+
+
+def decode_sat_gates(c: Cnf, n_gates: int, stdout: str):
     assign: set[int] = set()
-    for line in r.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("v "):
             for tok in line.split()[1:]:
                 n = int(tok)
                 if n > 0:
                     assign.add(n)
+    if not assign:
+        return None
     gates = []
     for g in range(n_gates):
         w = 6 + g
-        a = next(i for i in range(w) if c.var("a", g, i) in assign)
-        b = next(i for i in range(w) if c.var("b", g, i) in assign)
+        a = next((i for i in range(w) if c.var("a", g, i) in assign), None)
+        b = next((i for i in range(w) if c.var("b", g, i) in assign), None)
+        if a is None or b is None:
+            return None
         op = "and" if c.var("and", g) in assign else "or"
         gates.append((op, a, b))
     return gates, 5 + n_gates
 
 
-def dump_frontiers(rows: list[int]):
-    parents = level0(N_SEARCH, rows)
+def _write_cnf(c: Cnf) -> str:
+    with tempfile.NamedTemporaryFile("w", suffix=".cnf", delete=False) as fh:
+        fh.write(f"p cnf {c.n} {len(c.clauses)}\n")
+        for cl in c.clauses:
+            fh.write(" ".join(str(x) for x in cl) + " 0\n")
+        return fh.name
+
+
+def _run_sat_cnf(c: Cnf, n_gates: int, timeout: int, tag: str):
+    path = _write_cnf(c)
+    kissat = shutil.which("kissat")
+    cadical = shutil.which("cadical")
+    if kissat:
+        name, cmd = "kissat", [kissat, "--sat", "-q", f"--time={timeout}", path]
+    elif cadical:
+        name, cmd = "cadical", [cadical, "-q", "-t", str(timeout), path]
+    else:
+        os.unlink(path)
+        print("no kissat/cadical on PATH", file=sys.stderr)
+        return None
+    try:
+        t0 = time.time()
+        try:
+            r = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout + 3
+            )
+        except subprocess.TimeoutExpired:
+            print(f"{name} timeout g={n_gates} {tag}", file=sys.stderr)
+            return None
+        dt = time.time() - t0
+        sat = r.returncode == 10 or "s SATISFIABLE" in r.stdout
+        if not sat:
+            print(
+                f"{name} g={n_gates} {tag} rc={r.returncode} {dt:.1f}s "
+                f"vars={c.n} cls={len(c.clauses)}",
+                file=sys.stderr,
+            )
+            return None
+        wit = decode_sat_gates(c, n_gates, r.stdout)
+        if wit is None:
+            print(f"{name} g={n_gates} {tag} SAT but decode failed", file=sys.stderr)
+            return None
+        print(
+            f"{name} SAT g={n_gates} {tag} {dt:.1f}s vars={c.n} cls={len(c.clauses)}",
+            file=sys.stderr,
+        )
+        return wit
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def sat_witness(table: int, n_gates: int = 10, timeout: int = 60):
+    """AND/OR fan-in-two circuit. Used-wires first, then unused allowed."""
+    for used, tag in ((True, "sym+used"), (False, "sym")):
+        c = encode_mono_sat(table, n_gates, sym=True, used=used)
+        wit = _run_sat_cnf(c, n_gates, timeout, tag)
+        if wit is not None:
+            return wit
+    return None
+
+
+def sat_witness_escalate(
+    table: int,
+    sizes: list[int],
+    timeout: int,
+) -> tuple[list[tuple[str, int, int]], int] | None:
+    """Try increasing AND/OR sizes. timeout is per size (kissat then cadical)."""
+    for n in sizes:
+        print(f"SAT try g={n} timeout={timeout}s", file=sys.stderr)
+        wit = sat_witness(table, n_gates=n, timeout=timeout)
+        if wit is not None:
+            return wit
+    return None
+
+
+def bfs_layers(n: int, rows: list[int], max_d: int):
+    """BFS of children from level0(n). layers[0] is parents; layers[d] is d steps."""
+    layer = level0(n, rows)
+    layers: list[list[tuple[int, tuple[int, ...]]]] = [layer]
+    for _ in range(max_d):
+        nxt: list[tuple[int, tuple[int, ...]]] = []
+        seen: set[tuple[int, tuple[int, ...]]] = set()
+        for p in layer:
+            for ch in children(p):
+                if ch not in seen:
+                    seen.add(ch)
+                    nxt.append(ch)
+        layers.append(nxt)
+        layer = nxt
+        if not nxt:
+            break
+    return layers
+
+
+def pick_c2_params(n_search: int, rows: list[int]):
+    """Choose C2 (d, J) so J+1+d = n_search and the dumped layers stay small.
+
+    n=8 keeps the known-good d=2 J=5 dump. Larger n walks until the frontier
+    collapses (n=9: d=5 J=3, ~870 states) so Lean FalseAt stays cheap.
+    """
+    if n_search <= 8:
+        layers = bfs_layers(n_search, rows, 3)
+        d, J = 2, n_search - 3
+        parents = layers[0]
+        states_a = layers[d] if d < len(layers) else []
+        states_b = layers[d + 1] if d + 1 < len(layers) else []
+        return d, J, parents, states_a, states_b
+    layers = bfs_layers(n_search, rows, n_search)
+    parents = layers[0]
+    best = None
+    for d in range(2, n_search):
+        J = n_search - 1 - d
+        if J < 0:
+            continue
+        states_a = layers[d] if d < len(layers) else []
+        states_b = layers[d + 1] if d + 1 < len(layers) else []
+        cost = len(states_a) + len(states_b)
+        if cost > 4000:
+            continue
+        if d > 6:
+            continue
+        key = (d > 5, cost, d)
+        if best is None or key < best[0]:
+            best = (key, d, J, states_a, states_b)
+    if best is None:
+        d, J = 2, n_search - 3
+        states_a = layers[d] if d < len(layers) else []
+        states_b = layers[d + 1] if d + 1 < len(layers) else []
+        return d, J, parents, states_a, states_b
+    _, d, J, states_a, states_b = best
+    return d, J, parents, states_a, states_b
+
+
+def dump_frontiers(rows: list[int], n_search: int = 8):
+    d, J, parents, states_a, states_b = pick_c2_params(n_search, rows)
     if not parents:
         raise RuntimeError("level0 empty: packing did not cover cuts")
-    step1: list[tuple[int, tuple[int, ...]]] = []
-    seen1: set[tuple[int, tuple[int, ...]]] = set()
-    for p in parents:
-        for c in children(p):
-            if c not in seen1:
-                seen1.add(c)
-                step1.append(c)
-    states_a: list[tuple[int, tuple[int, ...]]] = []
-    seen_a: set[tuple[int, tuple[int, ...]]] = set()
-    for c in step1:
-        for x in children(c):
-            if x not in seen_a:
-                seen_a.add(x)
-                states_a.append(x)
-    states_b: list[tuple[int, tuple[int, ...]]] = []
-    seen_b: set[tuple[int, tuple[int, ...]]] = set()
-    for c in states_a:
-        for x in children(c):
-            if x not in seen_b:
-                seen_b.add(x)
-                states_b.append(x)
-    return parents, states_a, states_b
+    return d, J, parents, states_a, states_b
 
 
 def to_buckets(states: list[tuple[int, tuple[int, ...]]]):
@@ -494,20 +608,23 @@ def emit_decide_windows(
     expr: str,
     sizes: list[int],
     total: int,
+    *,
+    J: int = 5,
+    d: int = 2,
 ) -> str:
     """kind=A uses windowsG on a state list; kind=C uses windowsF on buckets."""
     parts: list[str] = []
     prefix = {"A": "pa", "B": "pb", "C": "pc"}[kind]
     acc = 0
     names = []
+    step = d if kind == "A" else 1
     for i, s in enumerate(sizes):
         thm = f"{prefix}{i}"
         names.append((thm, s, acc))
         if kind == "C":
-            goal = f"chunkOK 5 (({expr}.drop {acc}).take {s}).flatten = true"
+            goal = f"chunkOK {J} (({expr}.drop {acc}).take {s}).flatten = true"
         else:
-            d = 2 if kind == "A" else 1
-            goal = f"chunkB {pred} {d} (({expr}.drop {acc}).take {s}) = true"
+            goal = f"chunkB {pred} {step} (({expr}.drop {acc}).take {s}) = true"
         parts.append(
             f"{DECIDE_HDR}theorem {thm} : {goal} := by\n  decide +kernel\n"
         )
@@ -520,12 +637,12 @@ def emit_decide_windows(
     if kind == "C":
         cons = "windowsF_cons"
         nil = "windowsF_nil"
-        win = f"windowsF 5 {expr} 0 {sizes}"
+        win = f"windowsF {J} {expr} 0 {sizes}"
         wname = "windowsC"
     elif kind == "A":
         cons = "windowsG_cons"
         nil = "windowsG_nil"
-        win = f"windowsG (chunkB {pred} 2) {expr} 0 {sizes}"
+        win = f"windowsG (chunkB {pred} {d}) {expr} 0 {sizes}"
         wname = "windowsA"
     else:
         cons = "windowsG_cons"
@@ -573,12 +690,16 @@ def emit_lean(
     bk_b,
     zname: dict[int, str],
     zorder: list[int],
+    n_search: int,
+    J: int,
+    d: int,
 ) -> str:
     engine = ENGINE_PATH.read_text(encoding="utf-8")
     mod = short_mod(gid)
     engine = engine.replace("L_meta_ENGINE", mod)
     engine = engine.replace("def tableHi : ℕ := 0", f"def tableHi : ℕ := {hi}")
     engine = engine.replace("def tableLo : ℕ := 0", f"def tableLo : ℕ := {lo}")
+    engine = engine.replace("def searchN : ℕ := 8", f"def searchN : ℕ := {n_search}")
     n_parent = len(parents)
     n_a = sum(len(b) for g in bk_a for b in g)
     n_b_buckets = NB
@@ -608,16 +729,16 @@ def SA : ℕ × List W → Bool := fun c => !inB2 8 256 bkA c
 
 def SB : ℕ × List W → Bool := fun c => !inB2 8 256 bkB c
 
-def parents : List (ℕ × List W) := expandN 0 (level0 8 rows)
+def parents : List (ℕ × List W) := expandN 0 (level0 searchN rows)
 
-{DECIDE_HDR}theorem gf : allGoalFree 0 (level0 8 rows) = true := by
+{DECIDE_HDR}theorem gf : allGoalFree 0 (level0 searchN rows) = true := by
   decide +kernel
 
-{emit_decide_windows("A", "SA", "parents", sizes_a, n_parent)}
-{emit_decide_windows("B", "SB", "bkA.flatten.flatten", sizes_b, n_a)}
-{emit_decide_windows("C", "SB", "bkB.flatten", sizes_c, n_b_buckets)}
-theorem reject : search 8 rows = false :=
-  search_false_C2 (dp := 0) (J := 5) (d := 2) (g1 := 8) (nb1 := 256) (g2 := 8) (nb2 := 256) (by norm_num) gf windowsC windowsB windowsA
+{emit_decide_windows("A", "SA", "parents", sizes_a, n_parent, J=J, d=d)}
+{emit_decide_windows("B", "SB", "bkA.flatten.flatten", sizes_b, n_a, J=J, d=d)}
+{emit_decide_windows("C", "SB", "bkB.flatten", sizes_c, n_b_buckets, J=J, d=d)}
+theorem reject : search searchN rows = false :=
+  search_false_C2 (dp := 0) (J := {J}) (d := {d}) (g1 := 8) (nb1 := 256) (g2 := 8) (nb2 := 256) (by simp [searchN]) gf windowsC windowsB windowsA
 
 {DECIDE_HDR}theorem witness_ok : ∀ x : Fin 6 → Bool, Circuit.eval witness (List.ofFn x) = target x := by
   decide +kernel
@@ -636,6 +757,7 @@ theorem solve (s : ℕ) (hs : HasCircuitSize 6 target s) :
     have bound := bound_from_search rows rfl (by decide) reject sample_ok C.gates C.output fits computes
     refine ⟨witness, by simp [Monotone2, witness], ?_, witness_ok⟩
     have wsz : Circuit.size witness = {len(gates)} := rfl
+    have hN : searchN = {n_search} := rfl
     omega
   · refine ⟨C, ?_, size, computes⟩
     intro g mem
@@ -666,7 +788,15 @@ def forbidden_scan(text: str) -> list[str]:
     return hits
 
 
-def generate(hi: int, lo: int, gid: str, n_gates: int, sat_timeout: int):
+def generate(
+    hi: int,
+    lo: int,
+    gid: str,
+    n_gates: int,
+    sat_timeout: int,
+    min_gates: int = 10,
+    max_gates: int = 13,
+):
     table = ((hi & MASK64) << 32) | (lo & MASK64)
     t0 = time.time()
     rows = pack_rows(table)
@@ -675,25 +805,38 @@ def generate(hi: int, lo: int, gid: str, n_gates: int, sat_timeout: int):
     if not ok:
         raise RuntimeError("packing failed: " + why)
     t1 = time.time()
-    wit = sat_witness(table, n_gates=n_gates, timeout=sat_timeout)
+    if n_gates and n_gates > 0:
+        sizes = [n_gates]
+    else:
+        sizes = list(range(min_gates, max_gates + 1))
+    wit = sat_witness_escalate(table, sizes, sat_timeout)
     t2 = time.time()
     if wit is None:
-        raise RuntimeError(f"no {n_gates}-gate AND/OR witness (kissat timeout/unsat)")
+        raise RuntimeError(
+            f"no AND/OR witness at gates={sizes} (kissat/cadical timeout/unsat)"
+        )
     gates, output = wit
     bad = sum(1 for x in range(64) if eval_mono(gates, output, x) != ((table >> x) & 1))
     if bad:
         raise RuntimeError(f"witness replay failed on {bad} inputs")
-    log.append(f"witness {len(gates)} gates output={output} sat={t2-t1:.2f}s")
-    parents, states_a, states_b = dump_frontiers(rows)
+    n_search = max(8, len(gates) - 2)
+    log.append(
+        f"witness {len(gates)} gates output={output} sat={t2-t1:.2f}s "
+        f"searchN={n_search}"
+    )
+    d, J, parents, states_a, states_b = dump_frontiers(rows, n_search)
     t3 = time.time()
     bk_a = to_buckets(states_a)
     bk_b = to_buckets(states_b)
     zname, zorder = intern_z(bk_a, bk_b, rows)
     log.append(
-        f"parents={len(parents)} bkA={len(states_a)} bkB={len(states_b)} "
-        f"z={len(zorder)} dump={t3-t2:.2f}s total={t3-t0:.2f}s"
+        f"C2 d={d} J={J} parents={len(parents)} bkA={len(states_a)} "
+        f"bkB={len(states_b)} z={len(zorder)} dump={t3-t2:.2f}s total={t3-t0:.2f}s"
     )
-    text = emit_lean(gid, hi, lo, rows, gates, output, parents, bk_a, bk_b, zname, zorder)
+    text = emit_lean(
+        gid, hi, lo, rows, gates, output, parents, bk_a, bk_b, zname, zorder,
+        n_search, J, d,
+    )
     hits = forbidden_scan(text)
     if hits:
         raise RuntimeError("forbidden tokens in emit: " + ", ".join(hits[:8]))
@@ -715,8 +858,15 @@ def main() -> int:
     ap.add_argument("--table", type=int, help="full 64-bit table")
     ap.add_argument("--from-lean", type=Path, help="read HI/LO from a merged Lean file")
     ap.add_argument("--out", type=Path)
-    ap.add_argument("--gates", type=int, default=10)
-    ap.add_argument("--sat-timeout", type=int, default=90)
+    ap.add_argument(
+        "--gates",
+        type=int,
+        default=0,
+        help="pin AND/OR witness size; 0 = auto-escalate 10..13",
+    )
+    ap.add_argument("--min-gates", type=int, default=10)
+    ap.add_argument("--max-gates", type=int, default=13)
+    ap.add_argument("--sat-timeout", type=int, default=90, help="seconds per size/solver")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
 
@@ -744,7 +894,15 @@ def main() -> int:
         return 2
 
     try:
-        text, log = generate(hi, lo, args.id, args.gates, args.sat_timeout)
+        text, log = generate(
+            hi,
+            lo,
+            args.id,
+            args.gates,
+            args.sat_timeout,
+            min_gates=args.min_gates,
+            max_gates=args.max_gates,
+        )
     except Exception as e:
         print(f"gen_mono6 failed: {e}", file=sys.stderr)
         return 1
