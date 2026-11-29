@@ -215,6 +215,7 @@ misses them.
 | mono6-screened-orbits | title “False: for the monotone six-input f with table …” | **prefer / lease** (not a skip); posted is already `¬ (∀ s, …)` |
 | packed-good 25842–25851 | “counted gates for four row masks …”; ids `L-meta-25842`–`25851` | skip the whole farm |
 | one-a-side | title “one-a-side” / “one a side”; `RepSizeAtMost` on a small mask with that promise in the title | `gen_oneaside.py` |
+| certify exclusion | title “Certify the computed exclusion for mask N at gate cap …” | `gen_excl.py`; Fin 5 / cap 9 only |
 | table 2 | title “table 2” | generator |
 | 7-cycle 10-gate | “7-cycle edges” | farm |
 | two-lit H-on-6 | “two-lit function of the graph H on 6 points with mask …” | family |
@@ -249,6 +250,45 @@ Local e2e, no lease: L-meta-40217 ACCEPTED (gen 10s, lake 101s, checker
 115s, 237209 B). `--sat-timeout` default 90s. Difficulty 4/10 once the
 generator exists (SAT + ~100s Lean). Cut the proof branch from
 `upstream/main`; do not put `.cursor/` on the PR.
+
+## certify-exclusion generator (working, 2026-11-29)
+
+`.cursor/tools/gen_excl.py` plus engine `.cursor/templates/ExclEngine.lean`.
+
+Family: `¬ ∃ C, FanInTwo C ∧ C.size ≤ 9 ∧ Represents (fun u v : Fin 5 =>
+N.testBit (5*u.val+v.val)) C`. Title `Certify the computed exclusion
+for mask N at gate cap 9`. Desk row often has no `kind` field, so
+checker kind is **check** (prove the posted `¬ ∃` exactly). Status.json
+may label the lane `refute`; that is not the checker kind.
+
+Engine choice: aenkod L-meta-61083 (PR 66132, ~1.6k lines, no
+`inductive` / `sorry` / `axiom` / `native_decide` / `macro` /
+`notation`). grayboywilliams L-meta-61024 (PR 66142) uses `inductive`
+Sol/Live/Shape — forbidden here. odinfree L-meta-61089 (PR 66184)
+`Lower` certificate is clean but much longer.
+
+Packing: 256 oneEach samples (128 edges cycling unique true cells, 128
+non-edges), 10 BitVec 256 columns, target = 128 ones then 128 zeros.
+Python ports noptT/allKidsA, chunks `decide +kernel` windows (80),
+splices per-instance `bigNat_*` / `cellU` / `cellV`. Import only
+`PEqualNP.Defs` (a subset of the desk whitelist; LRAT/PromiseN in the
+sketch is a different route). Fin 4 / other caps are refused.
+
+```
+python3 .cursor/tools/gen_excl.py --id L-meta-XXXX
+cd lean && lake build PEqualNP.Outside.L_meta_XXXX
+node tools/check-lean.mjs lean/PEqualNP/Outside/L_meta_XXXX.lean STMT check
+```
+
+Local e2e on merged L-meta-61083 (unleased, not pushed): ACCEPTED (check).
+gen 2.6s, lake 506s, checker 524s, 89728 B / 1764 lines. Difficulty
+~3/10 once the generator exists. First `lake build` of a fresh emit is
+the long pole (`decide +kernel` on chunked `allKidsA`); the checker
+reuses oleans and spends its wall on `checklemma`.
+Lease with desk `next?handle=&unit=&model=` (stock `pnp.sh next` has no
+`--unit`). Max 2 leases; skip rows with an open GitHub PR; stop after 3
+consecutive lost races. Cut the proof branch from `upstream/main`; do
+not put `.cursor/` on the PR.
 
 ## other operating notes
 

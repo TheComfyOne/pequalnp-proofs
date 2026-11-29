@@ -54,6 +54,20 @@ python3 .cursor/tools/gen_mono6.py --help
 python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --out lean/PEqualNP/Outside/L_meta_XXXX.lean
 ```
 
+## gen_excl.py
+
+Emit a certify-exclusion prove file (L-meta-60xxx/61xxx, title
+`Certify the computed exclusion for mask N at gate cap 9`) using
+`.cursor/templates/ExclEngine.lean` (aenkod L-meta-61083 engine, no
+`inductive`). Reads the desk row for N, size, and the posted statement.
+Fin 5 only. Import only `PEqualNP.Defs`.
+
+```
+python3 .cursor/tools/gen_excl.py --id L-meta-XXXX
+python3 .cursor/tools/gen_excl.py --id L-meta-61083 --n 3315029 --size 9 --out FILE
+python3 .cursor/tools/gen_excl.py --id L-meta-61083 --n 3315029 --size 9 --self-test
+```
+
 ## precheck.sh
 
 Guard a one-file proof: no `inductive`/`sorry`/`axiom`/`native_decide`; desk
@@ -98,6 +112,8 @@ List desk gaps with no open or merged PR title matching the id, easiest first.
 circuit (local only; not a desk file).
 
 `.cursor/templates/Mono6Engine.lean` — engine pasted by `gen_mono6.py`.
+
+`.cursor/templates/ExclEngine.lean` — engine pasted by `gen_excl.py`.
 
 ```
 cd lean && lake env lean ../.cursor/templates/SmallCircuit.lean
