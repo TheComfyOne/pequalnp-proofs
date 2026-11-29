@@ -58,8 +58,7 @@ from pnplib import (  # noqa: E402
 
 SKIP_TITLE = re.compile(
     r"table 2\b|one not saves nothing|one-a-side|one a side"
-    r"|7-cycle edges|counted gates for four row|two-lit function"
-    r"|certify the computed exclusion",
+    r"|7-cycle edges|counted gates for four row|two-lit function",
     re.I,
 )
 SKIP_STMT = re.compile(

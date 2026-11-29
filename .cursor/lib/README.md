@@ -41,8 +41,9 @@ your own `L_` / `T_cert` and call `lb_cert`.
 `BT.nd l k r = l ++ k :: r`, `BT.mem` is `List.any` over `leqL`). No new
 data type is declared. `.cursor/tools/new_proof.sh` pastes only the decls a
 statement needs when that is obvious, and refuses to emit a new data type.
-`.cursor/tools/precheck.sh` rejects a proof file that contains that word,
-`sorry`, `axiom`, or `native_decide`, or a branch with more than one Lean file.
+`.cursor/tools/precheck.sh` runs `tools/outside-read.py` (FORBIDDEN list;
+column-0 `inductive`/`structure` only) and rejects a branch with more
+than one Lean file.
 
 ## Local check
 

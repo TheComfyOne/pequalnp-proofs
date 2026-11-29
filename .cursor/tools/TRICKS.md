@@ -232,7 +232,8 @@ and conjectures.
 
 Grayboywilliams C2 shape (merged L-meta-40217 / 40417), not the rival
 14-gate inductive extraction (TSGut 66221 L-meta-49395, isavita 56924
-L-meta-49383: `inductive` Sol/Live/Shape/Steps, precheck-forbidden).
+L-meta-49383: `inductive` Sol/Live/Shape/Steps — column-0 DATA_DECL is
+allowed by outside-read.py; this generator still emits none).
 
 Witness: kissat AND/OR, `a<b` symmetry, unused-wire block then retry
 without it. `--gates 0` (default) tries 10,11,12,13 in order;
@@ -276,18 +277,17 @@ for mask N at gate cap 9`. Desk row often has no `kind` field, so
 checker kind is **check** (prove the posted `¬ ∃` exactly). Status.json
 may label the lane `refute`; that is not the checker kind.
 
-Engine choice: aenkod L-meta-61083 (PR 66132, ~1.6k lines, no
-`inductive` / `sorry` / `axiom` / `native_decide` / `macro` /
-`notation`). grayboywilliams L-meta-61024 (PR 66142) uses `inductive`
-Sol/Live/Shape — forbidden here. odinfree L-meta-61089 (PR 66184)
-`Lower` certificate is clean but much longer.
+Engine: grayboywilliams L-meta-61024 (PR 66142). Column-0 `inductive`
+Sol/Live/Shape (DATA_DECL). Splices per-instance `bigNat_0` (AA),
+`bigNat_13` (TG), and N; keeps the 10-wire covering. Import only
+`PEqualNP.Defs`. Fin 4 / other caps are refused (different packing).
+A different mask changes `okE` on the stored `row3g*` covering, so
+`decide` fails until that covering is regenerated (N=3687098 lake
+failed at `row3g20ok` after 183s). Identity emit of N=16236753 matches
+the merged file.
 
-Packing: 256 oneEach samples (128 edges cycling unique true cells, 128
-non-edges), 10 BitVec 256 columns, target = 128 ones then 128 zeros.
-Python ports noptT/allKidsA, chunks `decide +kernel` windows (80),
-splices per-instance `bigNat_*` / `cellU` / `cellV`. Import only
-`PEqualNP.Defs` (a subset of the desk whitelist; LRAT/PromiseN in the
-sketch is a different route). Fin 4 / other caps are refused.
+`precheck.sh` runs `python3 -I tools/outside-read.py` (not a hand-written
+token list). `inductive`/`structure` only as a column-0 declaration.
 
 ```
 python3 .cursor/tools/gen_excl.py --id L-meta-XXXX
@@ -295,11 +295,10 @@ cd lean && lake build PEqualNP.Outside.L_meta_XXXX
 node tools/check-lean.mjs lean/PEqualNP/Outside/L_meta_XXXX.lean STMT check
 ```
 
-Local e2e on merged L-meta-61083 (unleased, not pushed): ACCEPTED (check).
-gen 2.6s, lake 506s, checker 524s, 89728 B / 1764 lines. Difficulty
-~3/10 once the generator exists. First `lake build` of a fresh emit is
-the long pole (`decide +kernel` on chunked `allKidsA`); the checker
-reuses oleans and spends its wall on `checklemma`.
+Local e2e on merged L-meta-61024 (unleased, not pushed): ACCEPTED (check).
+gen 0.26s (byte-identical emit), original lake 49.15s, checker 54.7s
+with warm oleans, 292604 B / 4855 lines. Difficulty ~3/10 once a
+per-mask covering exists. Combined well under 5 min on this engine.
 Lease with desk `next?handle=&unit=&model=` (stock `pnp.sh next` has no
 `--unit`). Max 2 leases; skip rows with an open GitHub PR; stop after 3
 consecutive lost races. Cut the proof branch from `upstream/main`; do

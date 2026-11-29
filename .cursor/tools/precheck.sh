@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Guard a one-file proof before it is pushed.
-# Fails if FILE contains inductive / sorry / axiom / native_decide, or if the
-# branch diff vs upstream/main has more than that one Lean file (env paths
-# under .cursor/ and .github/ are ignored).
+# Runs the project's file reader (tools/outside-read.py): its FORBIDDEN
+# list plus DATA_DECL (column-0 structure/inductive only). Also fails if
+# the branch diff vs upstream/main has more than that one Lean file (env
+# paths under .cursor/ and .github/ are ignored).
 set -euo pipefail
 
 usage() {
@@ -10,7 +11,8 @@ usage() {
 Usage: .cursor/tools/precheck.sh <file.lean>
 
 Fails (exit 1) when:
-  - FILE contains a whole-word inductive, sorry, axiom, or native_decide
+  - tools/outside-read.py FLAGs the file (FORBIDDEN list; inductive and
+    structure are allowed only as a column-0 DATA_DECL line)
   - the desk row is check/find and the theorem is ¬ of the posted statement
   - an import is not Mathlib / Mathlib.* / a module the desk row lists
   - the diff against upstream/main (plus the working tree) has more than
@@ -44,7 +46,27 @@ case "${FILE}" in
     ;;
 esac
 
-# Forbidden tokens, desk kind, and import whitelist live in pnplib.py.
+# Project file reader first (python3 -I). PLAIN/FLAG only; no file text.
+READER="${ROOT}/tools/outside-read.py"
+if [ ! -f "${READER}" ]; then
+  for c in \
+    /agent/repos/pequalnp-proofs/tools/outside-read.py \
+    /tmp/pnp-excl-verify/tools/outside-read.py
+  do
+    if [ -f "${c}" ]; then
+      READER="${c}"
+      break
+    fi
+  done
+fi
+if [ ! -f "${READER}" ]; then
+  echo "precheck: missing tools/outside-read.py" >&2
+  exit 1
+fi
+python3 -I "${READER}" "${FILE}" || exit 1
+export PNP_OUTSIDE_READ_DONE=1
+
+# Desk kind and import whitelist live in pnplib.py (reader already ran).
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
 python3 "${TOOLS}/pnplib.py" precheck "${ROOT}" "${REL}"
 

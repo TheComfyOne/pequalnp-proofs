@@ -37,7 +37,9 @@ THM_START = "theorem PEqualNP.Outside."
 IMPORT_RX = re.compile(
     r"^import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*$"
 )
-FORBIDDEN_RX = re.compile(r"\b(inductive|sorry|axiom|native_decide)\b")
+# Precheck runs tools/outside-read.py (python3 -I). That reader owns the
+# FORBIDDEN list. DATA_DECL lifts column-0 `structure` / `inductive`; the
+# same words elsewhere still FLAG. Do not maintain a parallel token list.
 GAP_ID_RX = re.compile(r"[LR]-[A-Za-z]+-\d+(?:-\d+)?")
 
 
@@ -218,13 +220,71 @@ def theorem_wraps_posted(thm_type: str, posted: str) -> bool:
     return pn in tn or tn.startswith("¬(" + pn) or tn.startswith("(¬(" + pn)
 
 
+def find_outside_read(root: Path | None = None) -> Path | None:
+    """Locate the project's file reader. Prefer ROOT/tools, then known clones."""
+    cands: list[Path] = []
+    if root is not None:
+        cands.append(Path(root) / "tools" / "outside-read.py")
+    here = Path(__file__).resolve()
+    # pnplib lives at <repo>/.cursor/tools/pnplib.py
+    cands.append(here.parents[2] / "tools" / "outside-read.py")
+    env = os.environ.get("OUTSIDE_READ")
+    if env:
+        cands.insert(0, Path(env))
+    cands.extend(
+        [
+            Path("/agent/repos/pequalnp-proofs/tools/outside-read.py"),
+            Path("/tmp/pnp-excl-verify/tools/outside-read.py"),
+        ]
+    )
+    seen: set[str] = set()
+    for p in cands:
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        if p.is_file():
+            return p
+    return None
+
+
+def run_outside_read(path: Path, root: Path | None = None) -> int:
+    """Run python3 -I tools/outside-read.py. PLAIN=0, FLAG=1, unreadable=2.
+
+    Does not print any bytes of the Lean file (founder's law).
+    """
+    reader = find_outside_read(root)
+    if reader is None:
+        print(
+            "precheck: missing tools/outside-read.py "
+            "(the project's file reader)",
+            file=sys.stderr,
+        )
+        return 1
+    p = subprocess.run(
+        ["python3", "-I", str(reader), str(path)],
+        capture_output=True,
+        text=True,
+    )
+    # Reader stdout is PLAIN/FLAG + line numbers only. Never the file text.
+    out = (p.stdout or "").rstrip()
+    err = (p.stderr or "").rstrip()
+    if out:
+        print(out, file=sys.stderr)
+    if err:
+        print(err, file=sys.stderr)
+    if p.returncode not in (0, 1, 2):
+        print(
+            f"precheck: outside-read exited {p.returncode}",
+            file=sys.stderr,
+        )
+        return 1
+    return p.returncode
+
+
 def forbidden_hits(text: str) -> list[tuple[int, str, str]]:
-    hits = []
-    for i, line in enumerate((text or "").splitlines(), 1):
-        m = FORBIDDEN_RX.search(line)
-        if m:
-            hits.append((i, m.group(1), line.strip()[:120]))
-    return hits
+    """Unused by precheck. Kept so older callers import without breaking."""
+    return []
 
 
 def gh_open_titles(ids: list[str], repo: str | None = None) -> set[str]:
@@ -319,21 +379,19 @@ def lease_kind(blob: dict | None) -> str:
     return str(lease_terms(blob).get("kind") or "")
 
 
-def scan_forbidden(path: Path, label: str | None = None) -> int:
-    """Print precheck forbidden-token messages. Return 0/1."""
-    text = path.read_text(encoding="utf-8")
+def scan_forbidden(path: Path, label: str | None = None, root: Path | None = None) -> int:
+    """Run tools/outside-read.py on path. Return 0 PLAIN / 1 FLAG."""
+    if os.environ.get("PNP_OUTSIDE_READ_DONE") == "1":
+        print("precheck: outside-read already ran", file=sys.stderr)
+        return 0
     shown = label or str(path)
-    hits = forbidden_hits(text)
-    if hits:
-        print(f"precheck: forbidden token in {shown}", file=sys.stderr)
-        for i, tok, snippet in hits[:20]:
-            print(f"  {shown}:{i}: {tok}  {snippet}", file=sys.stderr)
-        return 1
-    print(
-        f"precheck: no inductive/sorry/axiom/native_decide in {shown}",
-        file=sys.stderr,
-    )
-    return 0
+    print(f"precheck: outside-read {shown}", file=sys.stderr)
+    code = run_outside_read(Path(path), root=root)
+    if code == 0:
+        print(f"precheck: outside-read PLAIN {shown}", file=sys.stderr)
+        return 0
+    print(f"precheck: outside-read FLAG {shown}", file=sys.stderr)
+    return 1 if code == 1 else code
 
 
 def precheck_desk(root: Path, rel: str, text: str | None = None) -> int:
@@ -445,7 +503,7 @@ def precheck_lean(root: Path, rel: str) -> int:
     path = Path(root) / rel_n
     if not path.is_file():
         path = Path(rel)
-    code = scan_forbidden(path, rel)
+    code = scan_forbidden(path, rel, root=Path(root))
     if code:
         return code
     return precheck_desk(root, rel_n, path.read_text(encoding="utf-8"))

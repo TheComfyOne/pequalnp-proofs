@@ -51,7 +51,7 @@ Emit a Table 2 / mono6 prove file (kissat witness + search certificate) using
 Witness SAT auto-escalates 10,11,12,13 AND/OR gates (`--gates 0`) with a<b
 symmetry; `--gates N` pins the size. Search budget is `n_gates-2` (omega).
 8-minterm tables SAT at 10 gates in seconds; 11-minterm tables often exceed
-a 45–90s kissat cap (rivals' 14-gate files use forbidden `inductive`).
+a 45–90s kissat cap (rivals' 14-gate files use column-0 `inductive`).
 
 ```
 python3 .cursor/tools/gen_mono6.py --help
@@ -63,21 +63,22 @@ python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --gates 0 --
 
 Emit a certify-exclusion prove file (L-meta-60xxx/61xxx, title
 `Certify the computed exclusion for mask N at gate cap 9`) using
-`.cursor/templates/ExclEngine.lean` (aenkod L-meta-61083 engine, no
-`inductive`). Reads the desk row for N, size, and the posted statement.
-Fin 5 only. Import only `PEqualNP.Defs`.
+`.cursor/templates/ExclEngine.lean` (grayboywilliams L-meta-61024 engine,
+column-0 inductive Sol/Live/Shape). Reads the desk row for N, size, and
+the posted statement. Fin 5 / cap 9 only. Import only `PEqualNP.Defs`.
 
 ```
 python3 .cursor/tools/gen_excl.py --id L-meta-XXXX
-python3 .cursor/tools/gen_excl.py --id L-meta-61083 --n 3315029 --size 9 --out FILE
-python3 .cursor/tools/gen_excl.py --id L-meta-61083 --n 3315029 --size 9 --self-test
+python3 .cursor/tools/gen_excl.py --id L-meta-61024 --n 16236753 --size 9 --out FILE
+python3 .cursor/tools/gen_excl.py --id L-meta-61024 --n 16236753 --size 9 --self-test
 ```
 
 ## precheck.sh
 
-Guard a one-file proof: no `inductive`/`sorry`/`axiom`/`native_decide`; desk
-kind and import whitelist; exactly one Lean file vs `upstream/main`. Run before
-every push.
+Guard a one-file proof: runs `python3 -I tools/outside-read.py` (its
+FORBIDDEN list; `inductive`/`structure` only as a column-0 DATA_DECL);
+desk kind and import whitelist; exactly one Lean file vs `upstream/main`.
+Run before every push.
 
 ```
 .cursor/tools/precheck.sh lean/PEqualNP/Outside/L_meta_XXXX.lean
