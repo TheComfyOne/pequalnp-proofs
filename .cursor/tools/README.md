@@ -46,17 +46,24 @@ python3 .cursor/tools/gen_oneaside.py --help
 
 ## gen_mono6.py
 
-Emit a Table 2 / mono6 prove file (kissat witness + search certificate) using
-`.cursor/templates/Mono6Engine.lean`. For `Table 2:` rows, not `False:` orbits.
-Witness SAT auto-escalates 10,11,12,13 AND/OR gates (`--gates 0`) with a<b
-symmetry; `--gates N` pins the size. Search budget is `n_gates-2` (omega).
-8-minterm tables SAT at 10 gates in seconds; 11-minterm tables often exceed
-a 45–90s kissat cap (rivals' 14-gate files use column-0 `inductive`).
+Emit a Table 2 / mono6 prove file. Two engines:
+
+* C2 (`.cursor/templates/Mono6Engine.lean`): 10..13-gate AND/OR + search
+  dump. Default for 8-minterm tables.
+* extract (`.cursor/templates/Mono6Extract.lean`): 14-gate witness +
+  jackpohladai L-meta-48133 inductive extraction (column-0 `inductive`
+  is allowed by `outside-read.py`). Default fallback when C2 SAT fails,
+  and for `--engine extract --gates 14`.
+
+`--gates 0` auto-escalates C2 10..13 then extract 14. `--gates N` pins.
+`--sat-timeout` is seconds per size×encoding. Import only `PEqualNP.Defs`.
 
 ```
 python3 .cursor/tools/gen_mono6.py --help
 python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --out lean/PEqualNP/Outside/L_meta_XXXX.lean
 python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --gates 0 --sat-timeout 90
+python3 .cursor/tools/gen_mono6.py --engine extract --gates 14 --sat-timeout 120 \
+    --id L-meta-XXXX --hi HI --lo LO --out FILE
 ```
 
 ## gen_excl.py

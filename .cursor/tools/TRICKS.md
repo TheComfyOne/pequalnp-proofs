@@ -226,46 +226,53 @@ Also skip: NestedCover / ReadsBack research, TM2, Gaussian/Poisson, Walsh/CRT
 reconstruction libs, PHP **lower** bounds (`no refutation has at most …`),
 and conjectures.
 
-## Table 2 / mono6 generator (13-gate escalate, 2026-11-29)
+## Table 2 / mono6 generator (14-gate extract, 2026-11-29)
 
-`.cursor/tools/gen_mono6.py` plus engine `.cursor/templates/Mono6Engine.lean`.
+`.cursor/tools/gen_mono6.py` plus two engines.
 
-Grayboywilliams C2 shape (merged L-meta-40217 / 40417), not the rival
-14-gate inductive extraction (TSGut 66221 L-meta-49395, isavita 56924
-L-meta-49383: `inductive` Sol/Live/Shape/Steps — column-0 DATA_DECL is
-allowed by outside-read.py; this generator still emits none).
+**C2** (`.cursor/templates/Mono6Engine.lean`): grayboywilliams L-meta-40217
+/ 40417. 10..13-gate AND/OR + kernel search dump. `searchN =
+max(8, n_gates-2)`. n=8 dump `d=2 J=5`; n=9 walks to collapse; n≥10 C2
+dumps explode. Column-0 `inductive` is allowed by `outside-read.py`.
 
-Witness: kissat AND/OR, `a<b` symmetry, unused-wire block then retry
-without it. `--gates 0` (default) tries 10,11,12,13 in order;
-`--gates N` pins. `--sat-timeout` is seconds per size×encoding.
-`searchN = max(8, n_gates-2)` so omega closes (`searchN < binaryCost <
-size`, `witness.size = n_gates`). n=8 dump stays `d=2 J=5`. n=9 dump
-walks to the collapsed layer (`d=5 J=3`, ~870 states) so Lean FalseAt
-stays small; n≥10 C2 dumps explode (do not emit those certificates).
+**extract** (`.cursor/templates/Mono6Extract.lean`): jackpohladai
+L-meta-48133 (PR 66166). 14-gate witness + `inductive` Sol/Live/Steps
+extraction. Justin allowed `inductive` 2026-11-29 (11:50 PM ET). Same
+rawP/cutMasks/BinarySearch geometry as 48133; generator recomputes TG /
+AA / DNF `f` / `EF` / witness / table. Identity splice on 48133 matches
+TG/AA/f/EF/witness. New 11-minterm tables still need a 14-gate SAT
+witness; BinarySearch leaf cuts are 48133's and may fail `decide` on a
+different TG.
+
+`--gates 0` tries C2 10..13 then extract 14. `--engine extract --gates 14`
+skips C2. `--sat-timeout` is seconds per size×encoding.
 
 ```
 python3 .cursor/tools/gen_mono6.py \
     --id L-meta-XXXX --hi HI --lo LO \
     --out lean/PEqualNP/Outside/L_meta_XXXX.lean
-# auto 10..13: --gates 0 --sat-timeout 90
-# or: --from-lean /path/to/merged.lean
+python3 .cursor/tools/gen_mono6.py --engine extract --gates 14 \
+    --sat-timeout 120 --id L-meta-XXXX --hi HI --lo LO --out FILE
 cd lean && lake build PEqualNP.Outside.L_meta_XXXX
 node tools/check-lean.mjs lean/PEqualNP/Outside/L_meta_XXXX.lean STMT check
 ```
 
-Local e2e, no lease (2026-11-29):
-- L-meta-40217 ACCEPTED: SAT 1.9s (10-gate), gen 2.1s, lake 75s,
+Local e2e, no lease:
+- L-meta-40217 C2 ACCEPTED (2026-11-29): SAT 1.9s (10-gate), lake 75s,
   check-lean 111s, 234089 B.
-- L-meta-40417 ACCEPTED: SAT 29.4s (10-gate), gen 30s, lake 88s,
-  check-lean 89s, 237308 B.
-- L-meta-49219 / 48829 (11 minterms): kissat 10..13 each 45s rc=0
-  (unknown); 13-gate without used-wires 90s still unknown. Do not
-  lease those until SAT returns a ≤13-gate witness.
+- L-meta-40417 C2 ACCEPTED: SAT 29.4s, lake 88s, check-lean 89s, 237308 B.
+- L-meta-48133 extract identity (merged 11-minterm, PR 66166): splice
+  TG/AA/f/EF/witness MATCH, file byte-identical, gen 0.05s, 462489 B.
+  lake 618s Built; check-lean 592s ACCEPTED (inductive allowed).
+- L-meta-49219 / 48829: still PR-free and offerable. C2 10..13 SAT
+  unknown at 45–90s. Extract SAT-14 kissat 90s+90s unknown (even on
+  48133, whose 14-gate witness is known); nosym 60s kissat+cadical
+  also unknown. Do not lease until SAT returns a 14-gate witness.
 
 Needs `kissat` (or `cadical`) on PATH. Import only `PEqualNP.Defs`.
-No sorry / axiom / native_decide / inductive / quotes. Difficulty
-6/10 (escalate + searchN). Cut the proof branch from `upstream/main`;
-do not put `.cursor/` on the PR.
+No sorry / axiom / native_decide / macro / notation / quotes.
+`inductive` is allowed. Difficulty 7/10 (14-gate extract). Cut the
+proof branch from `upstream/main`; do not put `.cursor/` on the PR.
 
 ## certify-exclusion generator (working, 2026-11-29)
 

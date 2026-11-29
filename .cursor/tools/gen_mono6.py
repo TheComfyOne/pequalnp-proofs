@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
 """Generator for Table 2 / mono6-screened-orbits prove units.
 
-Emits a non-inductive Lean file in the shape of merged L-meta-40217 (PR 48392)
-and L-meta-40417 (PR 48185): a monotone AND/OR witness of 10..13 gates plus a
-kernel-checked search certificate that no (n_gates-2)-binary-gate AND/OR/ANDNOT
-circuit hits the packed goal. SAT auto-escalates 10,11,12,13 with a<b symmetry
-and unused-wire blocking. Search dump follows the C2 shape; for n>8 it walks
-the Python frontier to a collapsed layer so Lean decide stays small.
+Two engines:
+
+* C2 (default for 8-minterm / 10-gate): grayboywilliams L-meta-40217 / 40417.
+  Monotone AND/OR witness of 10..13 gates plus a kernel-checked search
+  certificate. SAT auto-escalates with a<b symmetry and unused-wire blocking.
+
+* extract (14-gate / 11-minterm): jackpohladai L-meta-48133 (PR 66166).
+  Same packing geometry (rawP / cutMasks / BinarySearch), recomputed TG / AA
+  / DNF f / EF / 14-gate witness. Uses `inductive` Sol/Live/Steps (now
+  allowed). BinarySearch leaf cuts are those of 48133; identity on that
+  table re-decides cleanly. New tables re-decide the same cuts against the
+  new TG/AA.
 
     python3 .cursor/tools/gen_mono6.py \\
         --id L-meta-40217 --hi 4276808426 --lo 4272482952 \\
         --out lean/PEqualNP/Outside/L_meta_40217.lean
     python3 .cursor/tools/gen_mono6.py --id L-meta-XXXX --hi HI --lo LO --gates 0
+    python3 .cursor/tools/gen_mono6.py --engine extract --gates 14 \\
+        --id L-meta-XXXX --hi HI --lo LO --sat-timeout 120
 
-No double quotes in the emitted Lean. No sorry / axiom / native_decide /
-inductive / macro / notation.
+No double quotes. No sorry / axiom / native_decide / macro / notation.
+`inductive` is allowed (Justin 2026-11-29).
 """
 from __future__ import annotations
 
@@ -31,6 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE_PATH = ROOT / ".cursor" / "templates" / "Mono6Engine.lean"
+EXTRACT_PATH = ROOT / ".cursor" / "templates" / "Mono6Extract.lean"
 
 MASK64 = (1 << 64) - 1
 MASK128 = (1 << 128) - 1
@@ -380,43 +389,47 @@ def _write_cnf(c: Cnf) -> str:
 
 def _run_sat_cnf(c: Cnf, n_gates: int, timeout: int, tag: str):
     path = _write_cnf(c)
+    solvers = []
     kissat = shutil.which("kissat")
     cadical = shutil.which("cadical")
     if kissat:
-        name, cmd = "kissat", [kissat, "--sat", "-q", f"--time={timeout}", path]
-    elif cadical:
-        name, cmd = "cadical", [cadical, "-q", "-t", str(timeout), path]
-    else:
+        solvers.append(("kissat", [kissat, "--sat", "-q", f"--time={timeout}", path]))
+    if cadical:
+        solvers.append(("cadical", [cadical, "-q", "-t", str(timeout), path]))
+    if not solvers:
         os.unlink(path)
         print("no kissat/cadical on PATH", file=sys.stderr)
         return None
     try:
-        t0 = time.time()
-        try:
-            r = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout + 3
-            )
-        except subprocess.TimeoutExpired:
-            print(f"{name} timeout g={n_gates} {tag}", file=sys.stderr)
-            return None
-        dt = time.time() - t0
-        sat = r.returncode == 10 or "s SATISFIABLE" in r.stdout
-        if not sat:
+        for name, cmd in solvers:
+            t0 = time.time()
+            try:
+                r = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=timeout + 3
+                )
+            except subprocess.TimeoutExpired:
+                print(f"{name} timeout g={n_gates} {tag}", file=sys.stderr)
+                continue
+            dt = time.time() - t0
+            sat = r.returncode == 10 or "s SATISFIABLE" in r.stdout
+            if not sat:
+                print(
+                    f"{name} g={n_gates} {tag} rc={r.returncode} {dt:.1f}s "
+                    f"vars={c.n} cls={len(c.clauses)}",
+                    file=sys.stderr,
+                )
+                continue
+            wit = decode_sat_gates(c, n_gates, r.stdout)
+            if wit is None:
+                print(f"{name} g={n_gates} {tag} SAT but decode failed", file=sys.stderr)
+                continue
             print(
-                f"{name} g={n_gates} {tag} rc={r.returncode} {dt:.1f}s "
-                f"vars={c.n} cls={len(c.clauses)}",
+                f"{name} SAT g={n_gates} {tag} {dt:.1f}s vars={c.n} "
+                f"cls={len(c.clauses)}",
                 file=sys.stderr,
             )
-            return None
-        wit = decode_sat_gates(c, n_gates, r.stdout)
-        if wit is None:
-            print(f"{name} g={n_gates} {tag} SAT but decode failed", file=sys.stderr)
-            return None
-        print(
-            f"{name} SAT g={n_gates} {tag} {dt:.1f}s vars={c.n} cls={len(c.clauses)}",
-            file=sys.stderr,
-        )
-        return wit
+            return wit
+        return None
     finally:
         try:
             os.unlink(path)
@@ -425,9 +438,14 @@ def _run_sat_cnf(c: Cnf, n_gates: int, timeout: int, tag: str):
 
 
 def sat_witness(table: int, n_gates: int = 10, timeout: int = 60):
-    """AND/OR fan-in-two circuit. Used-wires first, then unused allowed."""
-    for used, tag in ((True, "sym+used"), (False, "sym")):
-        c = encode_mono_sat(table, n_gates, sym=True, used=used)
+    """AND/OR fan-in-two circuit. Used-wires first, then unused, then no a<b."""
+    attempts = (
+        (True, True, "sym+used"),
+        (True, False, "sym"),
+        (False, False, "nosym"),
+    )
+    for sym, used, tag in attempts:
+        c = encode_mono_sat(table, n_gates, sym=sym, used=used)
         wit = _run_sat_cnf(c, n_gates, timeout, tag)
         if wit is not None:
             return wit
@@ -779,7 +797,7 @@ def forbidden_scan(text: str) -> list[str]:
     if '"' in text:
         hits.append("double quote")
     pat = re.compile(
-        r"\b(inductive|sorry|axiom|native_decide|macro|syntax|notation|elab)\b"
+        r"\b(sorry|axiom|native_decide|macro|syntax|notation|elab)\b"
     )
     for i, line in enumerate(text.splitlines(), 1):
         m = pat.search(line)
@@ -788,27 +806,129 @@ def forbidden_scan(text: str) -> list[str]:
     return hits
 
 
-def generate(
+def minterms_of(table: int) -> list[int]:
+    ones = [x for x in range(64) if (table >> x) & 1]
+    return [x for x in ones if not any(y != x and (y & x) == y for y in ones)]
+
+
+def fmt_f_dnf(mins: list[int]) -> str:
+    parts = []
+    for mask in mins:
+        lits = [f"x {i}" for i in range(6) if (mask >> i) & 1]
+        parts.append("(" + " && ".join(lits) + ")")
+    return " || ".join(parts)
+
+
+def fmt_ef_dnf(mins: list[int]) -> str:
+    parts = []
+    for mask in mins:
+        bits = [f"rawP.getD {i} 0" for i in range(6) if (mask >> i) & 1]
+        parts.append("(" + " &&& ".join(bits) + ")")
+    return " ||| ".join(parts)
+
+
+def load_extract_rawp(text: str) -> tuple[list[int], int]:
+    raw = re.search(r"def rawP : List ℕ := \[(.*)\]", text)
+    if not raw:
+        raise RuntimeError("extract template missing rawP")
+    vals = [int(x.strip(), 0) for x in raw.group(1).split(",") if x.strip()]
+    nn_m = re.search(r"def NN : Nat := (0x[0-9a-f]+)", text)
+    if not nn_m:
+        raise RuntimeError("extract template missing NN")
+    return vals, int(nn_m.group(1), 16)
+
+
+def col_at(vals: list[int], k: int) -> int:
+    x = 0
+    for i, v in enumerate(vals):
+        if (v >> k) & 1:
+            x |= 1 << i
+    return x
+
+
+def pack_tg_aa(vals: list[int], table: int, nn: int) -> tuple[int, int]:
+    """TG = f on every packed column. AA = extra copies of 3-4-pop ones."""
+    tg = 0
+    aa = 0
+    for k in range(nn):
+        x = col_at(vals, k)
+        if (table >> x) & 1:
+            tg |= 1 << k
+            if k >= 64 and 3 <= x.bit_count() <= 4:
+                aa |= 1 << k
+    return tg, aa
+
+
+def emit_extract(
+    gid: str,
+    hi: int,
+    lo: int,
+    gates: list[tuple[str, int, int]],
+    output: int,
+) -> str:
+    if not EXTRACT_PATH.is_file():
+        raise RuntimeError(f"missing extract template {EXTRACT_PATH}")
+    tmpl = EXTRACT_PATH.read_text(encoding="utf-8")
+    n = len(gates)
+    if n != 14:
+        raise RuntimeError(f"extract engine is 14-gate only, got {n}")
+    mod = short_mod(gid)
+    table = ((hi & MASK64) << 32) | (lo & MASK64)
+    mins = minterms_of(table)
+    if not mins:
+        raise RuntimeError("table has no minterms")
+    vals, nn = load_extract_rawp(tmpl)
+    tg, aa = pack_tg_aa(vals, table, nn)
+    text = tmpl.replace("L_meta_ENGINE", mod)
+    text = text.replace("EXTRACT_TG", hex(tg))
+    text = re.sub(
+        r"def AA : Nat := 0x[0-9a-f]+",
+        f"def AA : Nat := {hex(aa)}",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"def f \(x : Fin 6 → Bool\) : Bool := .*",
+        f"def f (x : Fin 6 → Bool) : Bool := {fmt_f_dnf(mins)}",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"def EF : ℕ := .*",
+        f"def EF : ℕ := {fmt_ef_dnf(mins)}",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"4276677320 \* 2 \^ 32 \+ 4207452160",
+        f"{hi} * 2 ^ 32 + {lo}",
+        text,
+    )
+    wit = f"  ⟨{fmt_gates(gates)}, {output}⟩"
+    text = re.sub(
+        r"def witness : Circuit :=\n  ⟨\[.*\], \d+⟩",
+        f"def witness : Circuit :=\n{wit}",
+        text,
+        count=1,
+    )
+    return text
+
+
+def generate_c2(
     hi: int,
     lo: int,
     gid: str,
-    n_gates: int,
+    sizes: list[int],
     sat_timeout: int,
-    min_gates: int = 10,
-    max_gates: int = 13,
 ):
     table = ((hi & MASK64) << 32) | (lo & MASK64)
     t0 = time.time()
     rows = pack_rows(table)
     ok, why = packing_ok(table, rows)
-    log = [f"table {hi}*2^32+{lo} pop={table.bit_count()} packing={why}"]
+    log = [f"engine=c2 table {hi}*2^32+{lo} pop={table.bit_count()} packing={why}"]
     if not ok:
         raise RuntimeError("packing failed: " + why)
     t1 = time.time()
-    if n_gates and n_gates > 0:
-        sizes = [n_gates]
-    else:
-        sizes = list(range(min_gates, max_gates + 1))
     wit = sat_witness_escalate(table, sizes, sat_timeout)
     t2 = time.time()
     if wit is None:
@@ -843,11 +963,113 @@ def generate(
     return text, log
 
 
+def generate_extract(
+    hi: int,
+    lo: int,
+    gid: str,
+    sizes: list[int],
+    sat_timeout: int,
+    witness: tuple[list[tuple[str, int, int]], int] | None = None,
+):
+    table = ((hi & MASK64) << 32) | (lo & MASK64)
+    t0 = time.time()
+    mins = minterms_of(table)
+    log = [
+        f"engine=extract table {hi}*2^32+{lo} pop={table.bit_count()} "
+        f"minterms={len(mins)}"
+    ]
+    t1 = time.time()
+    wit = witness
+    if wit is not None:
+        log.append(f"reuse witness {len(wit[0])} gates output={wit[1]}")
+    else:
+        wit = sat_witness_escalate(table, sizes, sat_timeout)
+    t2 = time.time()
+    if wit is None:
+        raise RuntimeError(
+            f"no AND/OR witness at gates={sizes} (kissat/cadical timeout/unsat)"
+        )
+    gates, output = wit
+    bad = sum(1 for x in range(64) if eval_mono(gates, output, x) != ((table >> x) & 1))
+    if bad:
+        raise RuntimeError(f"witness replay failed on {bad} inputs")
+    if len(gates) != 14:
+        raise RuntimeError(f"extract needs 14-gate witness, got {len(gates)}")
+    log.append(
+        f"witness {len(gates)} gates output={output} sat={t2-t1:.2f}s"
+    )
+    text = emit_extract(gid, hi, lo, gates, output)
+    t3 = time.time()
+    log.append(f"extract emit {len(text)} bytes splice={t3-t2:.2f}s total={t3-t0:.2f}s")
+    hits = forbidden_scan(text)
+    if hits:
+        raise RuntimeError("forbidden tokens in emit: " + ", ".join(hits[:8]))
+    return text, log
+
+
+def generate(
+    hi: int,
+    lo: int,
+    gid: str,
+    n_gates: int,
+    sat_timeout: int,
+    min_gates: int = 10,
+    max_gates: int = 14,
+    engine: str = "auto",
+    witness: tuple[list[tuple[str, int, int]], int] | None = None,
+):
+    if n_gates and n_gates > 0:
+        sizes = [n_gates]
+    else:
+        sizes = list(range(min_gates, max_gates + 1))
+    want = engine
+    if want == "auto":
+        if n_gates and n_gates >= 14:
+            want = "extract"
+        elif n_gates and n_gates > 0:
+            want = "c2"
+        else:
+            c2_sizes = [s for s in sizes if s < 14]
+            if c2_sizes:
+                try:
+                    return generate_c2(hi, lo, gid, c2_sizes, sat_timeout)
+                except RuntimeError as e:
+                    if "no AND/OR witness" not in str(e):
+                        raise
+            want = "extract"
+            sizes = [14]
+    if want == "extract":
+        if not (n_gates and n_gates > 0):
+            sizes = [14]
+        return generate_extract(
+            hi, lo, gid, sizes, sat_timeout, witness=witness
+        )
+    if want == "c2":
+        return generate_c2(hi, lo, gid, sizes, sat_timeout)
+    raise RuntimeError(f"unknown engine {engine}")
+
+
 def parse_from_lean(path: Path) -> tuple[int, int] | None:
     m = re.search(r"Nat\.testBit \((\d+) \* 2 \^ 32 \+ (\d+)\)", path.read_text())
     if not m:
         return None
     return int(m.group(1)), int(m.group(2))
+
+
+def parse_witness_from_lean(
+    path: Path,
+) -> tuple[list[tuple[str, int, int]], int] | None:
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"def witness : Circuit :=\n  ⟨\[(.*?)\], (\d+)⟩", text)
+    if not m:
+        return None
+    gates = [
+        (op, int(a), int(b))
+        for op, a, b in re.findall(r"⟨\.(and|or), \[(\d+), (\d+)\]⟩", m.group(1))
+    ]
+    if not gates:
+        return None
+    return gates, int(m.group(2))
 
 
 def main() -> int:
@@ -862,14 +1084,21 @@ def main() -> int:
         "--gates",
         type=int,
         default=0,
-        help="pin AND/OR witness size; 0 = auto-escalate 10..13",
+        help="pin AND/OR witness size; 0 = auto-escalate C2 10..13 then extract 14",
     )
     ap.add_argument("--min-gates", type=int, default=10)
-    ap.add_argument("--max-gates", type=int, default=13)
+    ap.add_argument("--max-gates", type=int, default=14)
+    ap.add_argument(
+        "--engine",
+        choices=("auto", "c2", "extract"),
+        default="auto",
+        help="c2 = 10-13 gate search dump; extract = 14-gate inductive 48133 engine",
+    )
     ap.add_argument("--sat-timeout", type=int, default=90, help="seconds per size/solver")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
 
+    reuse_wit = None
     if args.from_lean:
         parsed = parse_from_lean(args.from_lean)
         if not parsed:
@@ -880,6 +1109,7 @@ def main() -> int:
             m = re.search(r"L_meta_(\d+)", args.from_lean.name)
             if m:
                 args.id = f"L-meta-{m.group(1)}"
+        reuse_wit = parse_witness_from_lean(args.from_lean)
     elif args.table is not None:
         hi, lo = (args.table >> 32) & MASK64, args.table & MASK64
     elif args.hi is not None and args.lo is not None:
@@ -889,9 +1119,13 @@ def main() -> int:
         if args.id == "L-meta-WIP":
             args.id = "L-meta-40217"
 
-    if not ENGINE_PATH.is_file():
+    if args.engine in ("auto", "c2") and not ENGINE_PATH.is_file():
         print(f"missing engine template {ENGINE_PATH}", file=sys.stderr)
         return 2
+    if args.engine in ("auto", "extract") and not EXTRACT_PATH.is_file():
+        if args.engine == "extract" or (args.gates and args.gates >= 14):
+            print(f"missing extract template {EXTRACT_PATH}", file=sys.stderr)
+            return 2
 
     try:
         text, log = generate(
@@ -902,6 +1136,8 @@ def main() -> int:
             args.sat_timeout,
             min_gates=args.min_gates,
             max_gates=args.max_gates,
+            engine=args.engine,
+            witness=reuse_wit,
         )
     except Exception as e:
         print(f"gen_mono6 failed: {e}", file=sys.stderr)
