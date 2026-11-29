@@ -216,6 +216,7 @@ misses them.
 | packed-good 25842–25851 | “counted gates for four row masks …”; ids `L-meta-25842`–`25851` | skip the whole farm |
 | one-a-side | title “one-a-side” / “one a side”; `RepSizeAtMost` on a small mask with that promise in the title | `gen_oneaside.py` |
 | certify exclusion | title “Certify the computed exclusion for mask N at gate cap …” | `gen_excl.py`; Fin 5 / cap 9 only |
+| Side-five/six constructive | title `Side-five table` / `Side-six table` + `: an AND/OR` | `gen_side.py`; skip “no program” refute |
 | table 2 | title “table 2” | generator |
 | 7-cycle 10-gate | “7-cycle edges” | farm |
 | two-lit H-on-6 | “two-lit function of the graph H on 6 points with mask …” | family |
@@ -272,6 +273,49 @@ Local e2e, no lease:
 Needs `kissat` (or `cadical`) on PATH. Import only `PEqualNP.Defs`.
 No sorry / axiom / native_decide / macro / notation / quotes.
 `inductive` is allowed. Difficulty 7/10 (14-gate extract). Cut the
+proof branch from `upstream/main`; do not put `.cursor/` on the PR.
+
+## Side-five/six constructive generator (working, 2026-11-29)
+
+`.cursor/tools/gen_side.py`. Desk family: `size5-ao2` (Monotone2,
+ReadsBack 10), `size5-not3` / `size5-not2` (FanInTwo, ReadsBack 10),
+`size6-ao2` (Monotone2, ReadsBack 12). Posted bound is always grouping
+minus one. Skip refute / “no program” rows.
+
+**Search.** Grouping (sketch), then greedy rectangle cover (the usual
+1-gate save; ~2300 of ~3400 constructive rows), then kissat `--sat` at
+the posted bound. Emit L-meta-62250: one theorem, explicit Circuit,
+`simp` + `decide +kernel`. No template file.
+
+**Leases.** `--offerable` is the desk list (live). A first scan had 1
+constructive row (`twin_primary_open` / `at_cap`); a later scan had
+161 (152 `size5-not2`, 9 `size5-not3`) with 128 rectangle hits. Do
+not lease a row whose SAT returns unsat at the posted bound (existence
+is false; take the refute twin if the desk posts one). Hold at most 2.
+
+```
+python3 .cursor/tools/gen_side.py --offerable
+python3 .cursor/tools/gen_side.py --id L-meta-XXXX --sat-timeout 90 --out FILE
+cd lean && lake build PEqualNP.Outside.L_meta_XXXX
+node tools/check-lean.mjs FILE STMT check
+```
+
+Local e2e, no lease (2026-11-29):
+- L-meta-74693 size5-ao2 (PR-free, held): rect 6=bound, gen 0.00s,
+  lake 18s Built, check-lean 58s ACCEPTED.
+- L-meta-69766 size5-not3: rect 7=bound, gen 0.00s, lake 18s Built,
+  check-lean 20s ACCEPTED.
+- L-meta-66412 size6-ao2 (merged): rect 18≤19, gen 0.01s, lake 2.5s
+  Built, check-lean 16s ACCEPTED.
+- L-meta-62250 size5-ao2 (merged): SAT 25s at k=11 (grouping 12).
+- L-meta-69808 (early offerable not3): grouping 8, kissat unsat at 7
+  in 73s. Do not lease an unsat existence row.
+- L-meta-74973 size5-not2 (offerable): rect 3≤6, gen 0.00s, lake 1.4s,
+  check-lean 15s ACCEPTED.
+- L-meta-75350 size5-not2 (offerable): rect 5=5, gen 0.00s, lake 1.5s,
+  check-lean 15s ACCEPTED.
+
+Difficulty 3/10 when rectangle hits; 6/10 when SAT at k≥9. Cut the
 proof branch from `upstream/main`; do not put `.cursor/` on the PR.
 
 ## certify-exclusion generator (working, 2026-11-29)

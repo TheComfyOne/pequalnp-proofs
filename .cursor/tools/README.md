@@ -80,6 +80,30 @@ python3 .cursor/tools/gen_excl.py --id L-meta-61024 --n 16236753 --size 9 --out 
 python3 .cursor/tools/gen_excl.py --id L-meta-61024 --n 16236753 --size 9 --self-test
 ```
 
+## gen_side.py
+
+Emit a constructive Side-five / Side-six existence file (templates
+`size5-ao2`, `size5-not3` / `size5-not2`, `size6-ao2`). Statement shape:
+`Monotone2` or `FanInTwo`, `ReadsBack` 10 or 12, `C.size ≤ N`,
+`Represents` on `n×n` oneEach. Skip refute “no program” rows.
+
+Search: desk grouping construction, greedy rectangle cover (often the
+1-gate save), then kissat `--sat` at the posted bound. Emit the merged
+L-meta-62250 shape: one theorem, explicit `Circuit`, `simp` on
+Monotone2/FanInTwo, `decide +kernel` for ReadsBack / size / Represents.
+Import only `PEqualNP.Defs`. No double quotes.
+
+Most of this family is not offerable (`twin_primary_open` / `at_cap`).
+`--offerable` lists rows the desk will actually lease.
+
+```
+python3 .cursor/tools/gen_side.py --help
+python3 .cursor/tools/gen_side.py --offerable
+python3 .cursor/tools/gen_side.py --id L-meta-XXXX
+python3 .cursor/tools/gen_side.py --id L-meta-XXXX --out FILE --sat-timeout 90
+python3 .cursor/tools/gen_side.py --scan 20 --sat-timeout 30
+```
+
 ## precheck.sh
 
 Guard a one-file proof: runs `python3 -I tools/outside-read.py` (its
